@@ -1,6 +1,8 @@
 import QRCode from 'qrcode';
 
 export function useInvoicePrint() {
+  const invoiceCompanyName = 'METRO-SUPERMARKET';
+
   const formatPrice = (value) => {
     const num = parseFloat(value) || 0;
     return num.toLocaleString('fr-FR', { minimumFractionDigits: 0, maximumFractionDigits: 0 });
@@ -418,7 +420,7 @@ export function useInvoicePrint() {
   <div class="invoice-container">
     <div class="header">
       <div class="company-info">
-        <h1>${invoice.tp_name ?? company?.name ?? 'Entreprise'}</h1>
+        <h1>${invoiceCompanyName}</h1>
         <p>NIF : ${invoice.tp_TIN ?? company?.tp_TIN ?? 'N/A'}</p>
         <p>RC : ${invoice.tp_trade_number ?? company?.tp_trade_number ?? 'N/A'}</p>
         <p>Tél : ${invoice.tp_phone_number ?? company?.phone ?? 'N/A'}</p>
@@ -435,7 +437,7 @@ export function useInvoicePrint() {
     <div class="parties">
       <div class="party">
         <h3>VENDEUR</h3>
-        <p><strong>${invoice.tp_name ?? company?.name ?? 'N/A'}</strong></p>
+        <p><strong>${invoiceCompanyName}</strong></p>
         <p>NIF : ${invoice.tp_TIN ?? company?.tp_TIN ?? 'N/A'}</p>
         <p>Assujetti TVA : ${invoice.vat_taxpayer === '1' ? 'Oui' : 'Non'}</p>
       </div>
@@ -565,7 +567,7 @@ export function useInvoicePrint() {
     <table class="info-table">
       <tr>
         <td><b>Raison sociale</b></td>
-        <td>${invoice.tp_name ?? company?.name ?? 'EDEN MART'}</td>
+        <td>${invoiceCompanyName}</td>
         <td><b>Centre fiscal</b></td>
         <td>${invoice.tp_fiscal_center ?? 'DMC'}</td>
       </tr>
@@ -656,7 +658,7 @@ export function useInvoicePrint() {
 <body>
   <!-- En-tête entreprise -->
   <div class="center">
-    <div class="company-name">EDEN MART</div>
+    <div class="company-name">${invoiceCompanyName}</div>
   </div>
 
   <div class="spacer"></div>
