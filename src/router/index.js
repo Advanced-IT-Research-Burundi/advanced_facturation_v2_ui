@@ -216,13 +216,13 @@ const router = createRouter({
           path: "journal",
           name: "journal",
           component: () => import("../views/Journal.vue"),
-          meta: { permission: "journal" },
+          meta: { roles: ["admin", "super_admin"] },
         },
         {
           path: "profit",
           name: "profit",
           component: () => import("../views/Profit.vue"),
-          meta: { permission: "journal" },
+          meta: { roles: ["admin", "super_admin"] },
         },
         {
           path: "obr-invoices",
@@ -270,7 +270,7 @@ const router = createRouter({
           path: "users",
           name: "users",
           component: () => import("../views/Users.vue"),
-          meta: { permission: "users" },
+          meta: { roles: ["super_admin"] },
         },
         {
           path: "settings/unites",
@@ -521,6 +521,18 @@ const router = createRouter({
   ],
 });
 
+// Rôles réservés : nom technique ou libellé affiché
+const ROLE_LABELS = { admin: "administrateur", super_admin: "super administrateur" };
+
+const hasRole = (user, allowedRoles) =>
+  (user?.roles || []).some((role) =>
+    allowedRoles.some(
+      (allowed) =>
+        role.name?.toLowerCase() === allowed ||
+        role.label?.toLowerCase() === ROLE_LABELS[allowed],
+    ),
+  );
+
 // Helper function to check permissions
 const hasPermission = (user, requiredPermission) => {
   if (!user || !requiredPermission) return true;
@@ -578,6 +590,12 @@ router.beforeEach((to, from, next) => {
   const alwaysAccessible = ["dashboard", "profile"];
   if (alwaysAccessible.includes(to.name)) {
     next();
+    return;
+  }
+
+  // Routes réservées à certains rôles (pas de contournement par permission)
+  if (to.meta?.roles && !hasRole(user, to.meta.roles)) {
+    next({ name: "dashboard" });
     return;
   }
 

@@ -1,8 +1,9 @@
 <script setup>
 import { ref, computed, onMounted } from "vue";
-import { Printer, ArrowLeft, FileSpreadsheet, TrendingUp } from "lucide-vue-next";
+import { Printer, ArrowLeft, FileSpreadsheet, FileText, Eye, TrendingUp } from "lucide-vue-next";
 import { useStore } from "vuex";
 import { useCachedApi } from "@/composables/useCachedApi";
+import api from "@/services/api";
 import { useToast } from "@/composables/useToast";
 import InvoicePrintModal from "@/views/sales/InvoicePrintModal.vue";
 
@@ -36,6 +37,11 @@ const exportStartDate = ref(
 const exportEndDate = ref(toInputDate(today));
 const exportIncludeUnvalidated = ref(false);
 const exporting = ref(false);
+
+// Aperçu des lignes exportées (mêmes colonnes que le fichier Excel)
+const exportPreview = ref(null);
+const loadingPreview = ref(false);
+const exportPreviewPeriod = ref(null);
 
 const isExportPeriodValid = computed(
   () =>
@@ -204,28 +210,82 @@ const closePrintModal = () => {
   invoiceToPrint.value = null;
 };
 
+// Colonnes de l'export (liste fournie par l'API) et choix de l'utilisateur
+const AMOUNT_COLUMNS = ["unit_price_htva", "amount_htva", "tva", "amount_tvac"];
+const TOTAL_COLUMNS = ["amount_htva", "tva", "amount_tvac"];
+const NUMERIC_COLUMNS = ["quantity", ...AMOUNT_COLUMNS];
+const COLUMNS_STORAGE_KEY = "journal.exportColumns";
+
+const availableColumns = ref([]);
+const selectedColumns = ref(null);
+const exportFormat = ref("xlsx");
+
+const readStoredColumns = () => {
+  try {
+    const stored = JSON.parse(localStorage.getItem(COLUMNS_STORAGE_KEY));
+    return Array.isArray(stored) ? stored : null;
+  } catch {
+    return null;
+  }
+};
+
+const storeColumns = () => {
+  try {
+    localStorage.setItem(COLUMNS_STORAGE_KEY, JSON.stringify(selectedColumns.value));
+  } catch {
+    /* stockage indisponible : le choix n'est simplement pas mémorisé */
+  }
+};
+
+// Colonnes affichées/exportées, toujours dans l'ordre du fichier
+const visibleColumns = computed(() =>
+  availableColumns.value.filter((col) => (selectedColumns.value || []).includes(col.key)),
+);
+
+const toggleAllColumns = (checked) => {
+  selectedColumns.value = checked ? availableColumns.value.map((c) => c.key) : [];
+  storeColumns();
+};
+
+const hasSelectedColumns = computed(() => visibleColumns.value.length > 0);
+
+const cellText = (key, row) => {
+  if (key === "date") return formatDate(row.date);
+  if (AMOUNT_COLUMNS.includes(key)) return formatAmount(row[key]);
+  return row[key] ?? "";
+};
+
+const footerText = (key, index) => {
+  if (TOTAL_COLUMNS.includes(key)) return formatAmount(exportPreview.value.totals[key]);
+  return index === 0 ? "TOTAL" : "";
+};
+
 const exportSales = async () => {
+  if (!hasSelectedColumns.value) {
+    toast.error("Choisissez au moins une colonne à exporter");
+    return;
+  }
   exporting.value = true;
   try {
     const params = {
-      start_date: exportStartDate.value,
-      end_date: exportEndDate.value,
+      ...exportParams(),
+      format: exportFormat.value,
+      columns: visibleColumns.value.map((c) => c.key),
     };
-    if (exportIncludeUnvalidated.value) {
-      params.include_unvalidated = 1;
-    }
 
-    const response = await cachedGet("/export/sales", {
+    // Pas de cachedGet ici : il ne transmet pas responseType et lirait le
+    // fichier binaire comme du texte, ce qui le rend illisible par Excel.
+    const response = await api.get("/export/sales", {
       params,
       responseType: "blob",
     });
 
-    const url = window.URL.createObjectURL(new Blob([response.data]));
+    const url = window.URL.createObjectURL(response.data);
     const link = document.createElement("a");
     link.href = url;
     link.setAttribute(
       "download",
-      `ventes_${exportStartDate.value}_au_${exportEndDate.value}.xlsx`,
+      `ventes_${exportStartDate.value}_au_${exportEndDate.value}.${exportFormat.value}`,
     );
     document.body.appendChild(link);
     link.click();
@@ -244,10 +304,137 @@ const exportSales = async () => {
   }
 };
 
+const exportParams = () => {
+  const params = {
+    start_date: exportStartDate.value,
+    end_date: exportEndDate.value,
+  };
+  if (exportIncludeUnvalidated.value) params.include_unvalidated = 1;
+  return params;
+};
+
+const fetchExportPreview = async () => {
+  if (!isExportPeriodValid.value) return null;
+  loadingPreview.value = true;
+  try {
+    const params = exportParams();
+    const response = await cachedGet("/export/sales/preview", { params });
+    if (response.data.success) {
+      exportPreview.value = response.data.data;
+      exportPreviewPeriod.value = { ...params };
+      availableColumns.value = response.data.data.available_columns || [];
+      if (selectedColumns.value === null) {
+        const keys = availableColumns.value.map((c) => c.key);
+        const stored = readStoredColumns();
+        selectedColumns.value = stored ? stored.filter((k) => keys.includes(k)) : keys;
+      }
+    }
+    return exportPreview.value;
+  } catch (err) {
+    console.error("Journal: Error fetching export preview:", err);
+    toast.error("Erreur lors du chargement de l'aperçu des ventes");
+    return null;
+  } finally {
+    loadingPreview.value = false;
+  }
+};
+
+const formatAmount = (amount) =>
+  new Intl.NumberFormat("fr-FR", {
+    minimumFractionDigits: 2,
+    maximumFractionDigits: 2,
+  }).format(Number(amount) || 0);
+
+const formatFrDate = (isoDate) => {
+  if (!isoDate) return "";
+  const [y, m, d] = isoDate.split("-");
+  return `${d}/${m}/${y}`;
+};
+
+const escapeHtml = (value) =>
+  String(value ?? "")
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;");
+
+// Export PDF : document imprimable généré depuis l'aperçu (colonnes choisies),
+// à enregistrer en PDF via la boîte d'impression du navigateur.
+const exportSalesPdf = async () => {
+  if (!hasSelectedColumns.value) {
+    toast.error("Choisissez au moins une colonne à exporter");
+    return;
+  }
+  const preview = await fetchExportPreview();
+  if (!preview) return;
+  if (!preview.rows.length) {
+    toast.error("Aucune vente trouvée sur cette période");
+    return;
+  }
+
+  const columns = visibleColumns.value;
+  const numClass = (key) => (NUMERIC_COLUMNS.includes(key) ? ' class="num"' : "");
+  const period = `${formatFrDate(exportStartDate.value)} au ${formatFrDate(exportEndDate.value)}`;
+  const companyName = currentCompany.value?.tp_name || currentCompany.value?.name || "";
+  const headHtml = columns.map((c) => `<th>${escapeHtml(c.label)}</th>`).join("");
+  const rowsHtml = preview.rows
+    .map(
+      (row) =>
+        `<tr>${columns
+          .map((c) => `<td${numClass(c.key)}>${escapeHtml(cellText(c.key, row))}</td>`)
+          .join("")}</tr>`,
+    )
+    .join("");
+  const footHtml = columns
+    .map((c, i) => `<td${numClass(c.key)}>${escapeHtml(footerText(c.key, i))}</td>`)
+    .join("");
+
+  const html = `<!doctype html><html><head><meta charset="utf-8">
+    <title>ventes_${exportStartDate.value}_au_${exportEndDate.value}</title>
+    <style>
+      @page { size: A4 ${columns.length > 7 ? "landscape" : "portrait"}; margin: 10mm; }
+      body { font-family: Arial, sans-serif; font-size: 9px; color: #000; }
+      h1 { font-size: 14px; margin: 0 0 2px; }
+      .meta { margin-bottom: 8px; font-size: 10px; }
+      table { width: 100%; border-collapse: collapse; }
+      th, td { border: 1px solid #999; padding: 3px 4px; text-align: left; }
+      th { background: #10b981; color: #fff; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+      .num { text-align: right; white-space: nowrap; }
+      tfoot td { font-weight: bold; background: #f0f0f0; }
+      thead { display: table-header-group; }
+      tr { page-break-inside: avoid; }
+    </style></head><body>
+    <h1>Ventes du ${period}</h1>
+    <div class="meta">${escapeHtml(companyName)}${companyName ? " — " : ""}${preview.totals.invoices_count} facture(s)${exportIncludeUnvalidated.value ? " (factures non validées incluses)" : ""}</div>
+    <table>
+      <thead><tr>${headHtml}</tr></thead>
+      <tbody>${rowsHtml}</tbody>
+      <tfoot><tr>${footHtml}</tr></tfoot>
+    </table></body></html>`;
+
+  const iframe = document.createElement("iframe");
+  iframe.style.cssText = "position:fixed;right:0;bottom:0;width:0;height:0;border:0;";
+  document.body.appendChild(iframe);
+  const doc = iframe.contentWindow.document;
+  doc.open();
+  doc.write(html);
+  doc.close();
+  // Le titre du document parent sert de nom de fichier PDF proposé
+  const previousTitle = document.title;
+  document.title = `ventes_${exportStartDate.value}_au_${exportEndDate.value}`;
+  setTimeout(() => {
+    iframe.contentWindow.focus();
+    iframe.contentWindow.print();
+    document.title = previousTitle;
+    setTimeout(() => iframe.remove(), 1000);
+  }, 250);
+};
+
 // Init
 onMounted(() => {
   fetchInvoices();
   fetchCompany();
+  fetchExportPreview();
 });
 </script>
 
@@ -388,9 +575,9 @@ onMounted(() => {
       <div class="card-body py-3">
         <h6 class="card-title mb-3">
           <FileSpreadsheet :size="16" class="me-1" />
-          Exporter les ventes vers Excel
+          Exporter les ventes (Excel / PDF)
         </h6>
-        <form class="row g-2 align-items-end" @submit.prevent="exportSales">
+        <form class="row g-2 align-items-end" @submit.prevent="fetchExportPreview">
           <div class="col-6 col-md-2">
             <label class="small" for="export-start-date">DU</label>
             <input
@@ -422,16 +609,126 @@ onMounted(() => {
               </label>
             </div>
           </div>
-          <div class="col-12 col-md-auto">
+          <div class="col-12 col-md-auto d-flex flex-wrap gap-2">
             <button
               type="submit"
-              class="btn btn-success btn-sm"
-              :disabled="!isExportPeriodValid || exporting"
+              class="btn btn-info btn-sm"
+              :disabled="!isExportPeriodValid || loadingPreview"
             >
-              {{ exporting ? "Export en cours..." : "Exporter" }}
+              <Eye :size="14" class="me-1" />
+              {{ loadingPreview ? "Chargement..." : "Afficher" }}
+            </button>
+            <button
+              type="button"
+              class="btn btn-success btn-sm"
+              :disabled="!isExportPeriodValid || exporting || !hasSelectedColumns"
+              @click="exportSales"
+            >
+              <FileSpreadsheet :size="14" class="me-1" />
+              {{ exporting ? "Export en cours..." : "Excel" }}
+            </button>
+            <button
+              type="button"
+              class="btn btn-danger btn-sm"
+              :disabled="!isExportPeriodValid || loadingPreview || !hasSelectedColumns"
+              @click="exportSalesPdf"
+            >
+              <FileText :size="14" class="me-1" />
+              PDF
             </button>
           </div>
         </form>
+
+        <!-- Choix du format et des colonnes -->
+        <div class="row g-2 mt-1">
+          <div class="col-12 col-md-3">
+            <label class="small" for="export-format">Format Excel</label>
+            <select id="export-format" v-model="exportFormat" class="form-select form-select-sm">
+              <option value="xlsx">.xlsx — Excel 2007 et plus récent</option>
+              <option value="xls">.xls — Excel 97-2003 (anciennes versions)</option>
+            </select>
+          </div>
+          <div v-if="availableColumns.length" class="col-12 col-md-9">
+            <div class="small mb-1 d-flex align-items-center gap-2">
+              Colonnes à exporter
+              <span class="text-muted">({{ visibleColumns.length }}/{{ availableColumns.length }})</span>
+              <button type="button" class="btn btn-link btn-sm p-0" @click="toggleAllColumns(true)">Tout</button>
+              <button type="button" class="btn btn-link btn-sm p-0" @click="toggleAllColumns(false)">Aucune</button>
+            </div>
+            <div class="d-flex flex-wrap column-gap-3">
+              <div v-for="col in availableColumns" :key="col.key" class="form-check form-check-inline me-0">
+                <input
+                  :id="`export-col-${col.key}`"
+                  type="checkbox"
+                  class="form-check-input"
+                  :value="col.key"
+                  v-model="selectedColumns"
+                  @change="storeColumns"
+                />
+                <label class="form-check-label small" :for="`export-col-${col.key}`">{{ col.label }}</label>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- Aperçu des ventes exportées -->
+        <div v-if="exportPreview" class="mt-3">
+          <div class="small text-muted mb-2">
+            Période du {{ formatFrDate(exportPreviewPeriod?.start_date) }} au
+            {{ formatFrDate(exportPreviewPeriod?.end_date) }} —
+            {{ exportPreview.totals.invoices_count }} facture(s),
+            {{ exportPreview.rows.length }} ligne(s)
+          </div>
+          <div v-if="!hasSelectedColumns" class="alert alert-warning py-2 small mb-0">
+            Choisissez au moins une colonne à exporter.
+          </div>
+          <div v-else class="table-responsive export-preview">
+            <table class="table table-sm table-bordered table-hover mb-0">
+              <thead class="export-preview-head">
+                <tr>
+                  <th
+                    v-for="col in visibleColumns"
+                    :key="col.key"
+                    :class="{ 'text-end': NUMERIC_COLUMNS.includes(col.key) }"
+                  >{{ col.label }}</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr v-if="exportPreview.rows.length === 0">
+                  <td :colspan="visibleColumns.length" class="text-center text-muted">
+                    Aucune vente trouvée sur cette période
+                  </td>
+                </tr>
+                <tr v-for="(row, idx) in exportPreview.rows" :key="idx">
+                  <td
+                    v-for="col in visibleColumns"
+                    :key="col.key"
+                    :class="{
+                      'text-end': NUMERIC_COLUMNS.includes(col.key),
+                      'text-nowrap': NUMERIC_COLUMNS.includes(col.key) || ['date', 'invoice_number'].includes(col.key),
+                    }"
+                  >
+                    <span
+                      v-if="col.key === 'status'"
+                      class="badge"
+                      :class="row.status === 'Validée' ? 'bg-success' : 'bg-warning text-dark'"
+                    >{{ row.status }}</span>
+                    <template v-else>{{ cellText(col.key, row) }}</template>
+                  </td>
+                </tr>
+              </tbody>
+              <tfoot v-if="exportPreview.rows.length" class="table-light fw-bold">
+                <tr>
+                  <td
+                    v-for="(col, i) in visibleColumns"
+                    :key="col.key"
+                    :class="{ 'text-end text-nowrap': NUMERIC_COLUMNS.includes(col.key) }"
+                  >{{ footerText(col.key, i) }}</td>
+                </tr>
+              </tfoot>
+            </table>
+          </div>
+        </div>
       </div>
     </div>
 
@@ -586,5 +883,19 @@ a:hover {
 
 .table th {
   white-space: nowrap;
+}
+
+.export-preview {
+  max-height: 420px;
+  overflow-y: auto;
+  font-size: 0.85rem;
+}
+
+.export-preview-head th {
+  position: sticky;
+  top: 0;
+  background: #10b981;
+  color: #fff;
+  z-index: 1;
 }
 </style>

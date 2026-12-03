@@ -154,48 +154,6 @@
               </div>
             </div>
           </div>
-          <div class="col-md-6 col-xl-3">
-            <div class="summary-card border rounded-3 p-3 bg-light h-100">
-              <div class="text-muted small">Quantité totale affichée</div>
-              <div class="fs-4 fw-bold">
-                {{ formatNumber(filteredStockQuantity) }}
-              </div>
-              <div class="small text-muted">toutes unités confondues</div>
-            </div>
-          </div>
-          <div class="col-md-6 col-xl-3">
-            <div
-              class="summary-card border rounded-3 p-3 bg-primary-subtle h-100"
-            >
-              <div class="text-muted small">
-                Chiffre d'affaires potentiel affiché
-              </div>
-              <div class="fs-5 fw-bold text-primary">
-                {{ formatCurrencyTotals(filteredStockRevenueByCurrency) }}
-              </div>
-              <div v-if="searchQuery" class="small text-muted">
-                Total stock: {{ formatCurrencyTotals(stockRevenueByCurrency) }}
-              </div>
-            </div>
-          </div>
-          <div class="col-md-6 col-xl-3">
-            <div
-              class="summary-card border rounded-3 p-3 bg-warning-subtle h-100"
-            >
-              <div class="text-muted small">
-                Chiffre d'affaires au prix promotionnel
-              </div>
-              <div class="fs-5 fw-bold text-warning-emphasis">
-                {{ formatCurrencyTotals(filteredPromoRevenueByCurrency) }}
-              </div>
-              <div class="small text-muted">
-                {{ filteredPromoStocksCount }} produit(s) avec prix promotionnel
-              </div>
-              <div v-if="searchQuery" class="small text-muted">
-                Total stock: {{ formatCurrencyTotals(promoRevenueByCurrency) }}
-              </div>
-            </div>
-          </div>
         </div>
 
         <div v-if="loading" class="text-center py-5">
@@ -844,14 +802,12 @@
 <script setup>
 import { ref, computed, onMounted, watch } from "vue";
 import { useRoute } from "vue-router";
-import { useStore } from "vuex";
 import api from "@/services/api";
 import { useCachedApi } from "@/composables/useCachedApi";
 
 const { cachedGet } = useCachedApi();
 
 const route = useRoute();
-const store = useStore();
 const warehouseId = route.params.id;
 
 const loading = ref(false);
@@ -865,33 +821,6 @@ const perPage = 15;
 const warehouse = ref(null);
 const stocks = ref([]);
 const pendingCount = ref(0);
-const currentUser = computed(() => store.getters["auth/currentUser"]);
-
-const hasRole = (roleNames) => {
-  const normalizedRoleNames = roleNames.map((roleName) =>
-    roleName.toLowerCase(),
-  );
-  const roles = currentUser.value?.roles || [];
-  const roleNamesFromUser = currentUser.value?.role_names || [];
-
-  return (
-    roles.some((role) => {
-      const roleName = role?.name?.toLowerCase();
-      const roleLabel = role?.label?.toLowerCase();
-      return (
-        normalizedRoleNames.includes(roleName) ||
-        normalizedRoleNames.includes(roleLabel)
-      );
-    }) ||
-    roleNamesFromUser.some((roleName) =>
-      normalizedRoleNames.includes(roleName?.toLowerCase()),
-    )
-  );
-};
-
-const isSuperAdmin = computed(() =>
-  hasRole(["super_admin", "superadmin", "super administrateur"]),
-);
 
 const validStocks = computed(() => {
   return stocks.value.filter((stock) =>
@@ -920,7 +849,12 @@ const getPromoVatAmount = (stock) => {
   return (getLibellePrice(stock) * toNumber(stock.product?.vat_rate)) / 100;
 };
 
-const getPriceHTVA = (stock) => toNumber(stock.unit_price);
+// Prix de vente HTVA réellement facturé au POS (calculé par l'API, voir
+// WarehouseProduct::salePrice) ; repli sur le prix du stock si absent.
+const getPriceHTVA = (stock) =>
+  stock.sale_price !== undefined && stock.sale_price !== null
+    ? toNumber(stock.sale_price)
+    : toNumber(stock.unit_price);
 
 const getPriceTVAC = (stock) => {
   return getPriceHTVA(stock) * (1 + toNumber(stock.product?.vat_rate) / 100);
@@ -928,7 +862,7 @@ const getPriceTVAC = (stock) => {
 
 const getPurchasePrice = (stock) => toNumber(stock.purchase_price);
 
-// Bénéfice unitaire HTVA = prix de vente du stock - prix d'achat réel.
+// Bénéfice unitaire HTVA = prix de vente facturé - prix d'achat réel.
 const getProfit = (stock) => getPriceHTVA(stock) - getPurchasePrice(stock);
 
 const getProfitMargin = (stock) => {
@@ -944,9 +878,9 @@ const getPriceMismatches = (stock) => {
   const catalogPrice = toNumber(stock.product?.price);
   const catalogPromo = toNumber(stock.product?.price_promo);
 
-  if (catalogPrice > 0 && catalogPrice !== getPriceHTVA(stock)) {
+  if (catalogPrice > 0 && catalogPrice !== toNumber(stock.unit_price)) {
     issues.push(
-      `Prix catalogue ${formatNumber(catalogPrice)} ≠ prix stock ${formatNumber(getPriceHTVA(stock))}`,
+      `Prix catalogue ${formatNumber(catalogPrice)} ≠ prix stock ${formatNumber(stock.unit_price)}`,
     );
   }
   if (
@@ -972,13 +906,8 @@ const mismatchCount = computed(
       .length,
 );
 
-const getStockDisplayPrice = (stock) => {
-  if (isSuperAdmin.value && getLibellePrice(stock) > 0) {
-    return getLibellePrice(stock);
-  }
-
-  return toNumber(stock.unit_price);
-};
+// Même prix que celui utilisé lors des ventes
+const getStockDisplayPrice = (stock) => getPriceHTVA(stock);
 
 const getStockLineTotal = (stock) => {
   return toNumber(stock.quantity) * getStockDisplayPrice(stock);
@@ -1264,24 +1193,12 @@ const filteredStockQuantity = computed(() => {
   );
 });
 
-const stockRevenueByCurrency = computed(() =>
-  groupRevenueByCurrency(validStocks.value),
-);
-
 const filteredStockRevenueByCurrency = computed(() =>
   groupRevenueByCurrency(filteredStocks.value),
 );
 
-const promoRevenueByCurrency = computed(() =>
-  groupRevenueByCurrency(validStocks.value.filter(hasPromoPrice), getStockPromoLineTotal),
-);
-
 const filteredPromoRevenueByCurrency = computed(() =>
   groupRevenueByCurrency(filteredStocks.value.filter(hasPromoPrice), getStockPromoLineTotal),
-);
-
-const filteredPromoStocksCount = computed(
-  () => filteredStocks.value.filter(hasPromoPrice).length,
 );
 
 const showQuickEntryModal = ref(false);

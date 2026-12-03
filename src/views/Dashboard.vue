@@ -6,8 +6,12 @@ import {
   ShoppingCart, AlertTriangle, BarChart3, RefreshCw
 } from 'lucide-vue-next';
 import Chart from 'chart.js/auto';
+import { useAdminAccess } from '@/composables/useAdminAccess';
 
 const store = useStore();
+
+// Hors admin : l'API ne renvoie que ses propres factures des 30 derniers jours
+const { isAdmin } = useAdminAccess();
 
 const refreshing = ref(false);
 
@@ -191,6 +195,9 @@ const getStatusLabel = (status) => {
 };
 
 onMounted(async () => {
+  if (!isAdmin.value && salesPeriod.value !== 'day') {
+    store.commit('dashboard/SET_SALES_PERIOD', 'day');
+  }
   await nextTick();
   renderSalesChart();
   renderProductsChart();
@@ -236,11 +243,11 @@ onUnmounted(() => {
                   <DollarSign :size="24" class="text-primary" />
                 </div>
                 <div class="flex-grow-1">
-                  <p class="text-muted small mb-1">Ventes du mois</p>
+                  <p class="text-muted small mb-1">{{ isAdmin ? 'Ventes du mois' : 'Mes ventes (30 jours)' }}</p>
                   <h4 class="mb-0">{{ formatCurrency(stats?.sales?.current || 0) }}</h4>
                 </div>
               </div>
-              <div class="mt-2">
+              <div v-if="isAdmin" class="mt-2">
                 <span :class="['badge', stats?.sales?.growth >= 0 ? 'bg-success-subtle text-success' : 'bg-danger-subtle text-danger']">
                   <component :is="stats?.sales?.growth >= 0 ? TrendingUp : TrendingDown" :size="12" class="me-1" />
                   {{ stats?.sales?.growth || 0 }}%
@@ -260,11 +267,11 @@ onUnmounted(() => {
                   <ShoppingCart :size="24" class="text-success" />
                 </div>
                 <div class="flex-grow-1">
-                  <p class="text-muted small mb-1">Factures du mois</p>
+                  <p class="text-muted small mb-1">{{ isAdmin ? 'Factures du mois' : 'Mes factures (30 jours)' }}</p>
                   <h4 class="mb-0">{{ stats?.invoices?.current || 0 }}</h4>
                 </div>
               </div>
-              <div class="mt-2">
+              <div v-if="isAdmin" class="mt-2">
                 <span :class="['badge', stats?.invoices?.growth >= 0 ? 'bg-success-subtle text-success' : 'bg-danger-subtle text-danger']">
                   {{ stats?.invoices?.growth >= 0 ? '+' : '' }}{{ stats?.invoices?.growth || 0 }}%
                 </span>
@@ -329,8 +336,10 @@ onUnmounted(() => {
               <h6 class="mb-0 fw-bold">Évolution des Ventes</h6>
               <select v-model="salesPeriod" class="form-select form-select-sm" style="width: auto;">
                 <option value="day">Par jour (30j)</option>
-                <option value="week">Par semaine (12s)</option>
-                <option value="month">Par mois (12m)</option>
+                <template v-if="isAdmin">
+                  <option value="week">Par semaine (12s)</option>
+                  <option value="month">Par mois (12m)</option>
+                </template>
               </select>
             </div>
             <div class="card-body">

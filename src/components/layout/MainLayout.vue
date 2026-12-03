@@ -171,8 +171,8 @@ const navItems = [
     permissions: ["hotel_rooms", "hotel_bar"],
     domains: ["hotel"],
   },
-  { to: "/journal", icon: FileText, label: "Journal", permission: "journal" },
-  { to: "/profit", icon: TrendingUp, label: "Bénéfices", permission: "journal" },
+  { to: "/journal", icon: FileText, label: "Journal", roles: ["admin", "super_admin"] },
+  { to: "/profit", icon: TrendingUp, label: "Bénéfices", roles: ["admin", "super_admin"] },
   { 
     to: "/reports", 
     icon: BarChart2, 
@@ -191,12 +191,24 @@ const navItems = [
   { to: "/cash-register", icon: Wallet, label: "Ma Caisse", hideIfPermission: "finance" },
   { to: "/expenses", icon: Wallet, label: "Dépenses", permission: "expenses" },
   { to: "/company", icon: Building, label: "Entreprise", permission: "company" },
-  { to: "/users", icon: UserCog, label: "Utilisateurs", permission: "users" },
+  { to: "/users", icon: UserCog, label: "Utilisateurs", roles: ["super_admin"] },
 ];
 
 const companyDomain = computed(() => {
   return currentUser.value?.company?.domain || fetchedCompany.value?.domain || "general";
 });
+
+const ROLE_LABELS = { admin: "administrateur", super_admin: "super administrateur" };
+
+/** Vérifie si l'utilisateur a l'un des rôles donnés (nom technique ou libellé). */
+const userHasRole = (allowedRoles) =>
+  (currentUser.value?.roles || []).some((role) =>
+    allowedRoles.some(
+      (allowed) =>
+        role.name?.toLowerCase() === allowed ||
+        role.label?.toLowerCase() === ROLE_LABELS[allowed],
+    ),
+  );
 
 /** Vérifie si l'utilisateur possède une permission donnée dans l'un de ses rôles. */
 const userHasPermission = (permission) => {
@@ -239,6 +251,9 @@ const filteredNavItems = computed(() => {
       if (item.hideIfPermission && userHasPermission(item.hideIfPermission)) {
         return false;
       }
+
+      // Réservé à certains rôles (admin / super admin)
+      if (item.roles) return userHasRole(item.roles);
 
       // Aucune permission requise → toujours visible
       if (!item.permission && !item.permissions) return true;
