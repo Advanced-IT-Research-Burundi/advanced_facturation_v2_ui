@@ -20,7 +20,8 @@ const serviceItems = ref([
 ]);
 
 const serviceForm = reactive({
-  paymentType: "cash",
+  // Codes de paiement attendus par l'API : 1 espèces, 2 banque, 4 argent électronique
+  paymentType: "1",
   currency: "BIF",
 });
 
@@ -287,9 +288,9 @@ defineExpose({ reset, clearClient });
         <div style="width: 150px">
           <label class="form-label small text-muted">Paiement</label>
           <select v-model="serviceForm.paymentType" class="form-select">
-            <option value="cash">Espèces</option>
-            <option value="banque">Banque</option>
-            <option value="mobile">Mobile Money</option>
+            <option value="1">Espèces</option>
+            <option value="2">Banque</option>
+            <option value="4">Mobile Money</option>
           </select>
         </div>
       </div>
